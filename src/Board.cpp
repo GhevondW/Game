@@ -1,8 +1,18 @@
 #include "Board.h"
 #include "Models/Kernel.h"
 #include <set>
+#include <algorithm>
 
 using namespace game;
+
+namespace
+{
+	constexpr float SWAP_DUR   = 0.16f;   // seconds for a swap slide
+	constexpr float CLEAR_DUR  = 0.22f;   // seconds for the clear pop/fade
+	constexpr float SPAWN_DUR  = 0.28f;   // seconds for the initial pop-in
+	constexpr float FALL_SPEED = 1100.f;  // pixels per second for falls/refills
+	constexpr float MIN_FALL_DUR = 0.10f;
+}
 
 Board::Board(std::shared_ptr<IConfigDataProvider> config,
 	std::shared_ptr<IElementFactory> factory,
@@ -16,8 +26,13 @@ Board::Board(std::shared_ptr<IConfigDataProvider> config,
 	_kernels(kernels),
 	_window_width(window_width),
 	_window_height(window_height),
-	_animations(std::make_shared<AnimationController>(DELAY_TIME))
+	_animations(std::make_shared<AnimationController>())
 {}
+
+Board::~Board()
+{
+	_Dealloc();
+}
 
 bool Board::Init()
 {
@@ -44,10 +59,9 @@ bool Board::Init()
 		_board_rect.top = (oh - ch) / 2;
 	}
 
-    auto tokens = _Split(config_string, "-");
-    
-    if(tokens.size() < rows * cols) return false;
-    
+	auto tokens = _Split(config_string, "-");
+	if (tokens.size() < rows * cols) return false;
+
 	int top_x = _board_rect.left;
 	int top_y = _board_rect.top;
 
@@ -60,7 +74,6 @@ bool Board::Init()
 		_board[y].resize(cols);
 		for (size_t x = 0; x < cols; x++)
 		{
-
 			int xPos = top_x + x * TILE_SIZE;
 			int yPos = top_y + y * TILE_SIZE;
 
@@ -69,294 +82,396 @@ bool Board::Init()
 			_tiles[y][x] = _factory->CreateTile(Tile::TYPE(color));
 			_tiles[y][x]->SetPosition(xPos, yPos);
 
-
 			int str_index = y * cols + x;
 			auto type = _factory->GetElemTypeByCode(tokens[str_index]);
 			_board[y][x] = _factory->CreateElement(type);
 			_board[y][x]->SetCenterOfRect(_tiles[y][x]->GetRectPosition());
 
-			_animations->AddCommand(ICommand(new ShowElementCommand(*_board[y][x], MOVE_FACTOR)));
+			_animations->AddCommand(ICommand(new SpawnCommand(*_board[y][x], SPAWN_DUR)));
 		}
 	}
 
 	_animations->CheckLastGroup();
+
+	_state = State::Idle;
+	_ResetCoords();
 
 	return _score_controller != nullptr;
 }
 
 void Board::HandleClick(sf::Event click)
 {
-	if (!_animations->Empty() || _autoplay == true) return;
-	if (click.type == sf::Event::MouseButtonPressed)
-	{
-        int x = click.mouseButton.x;
-        int y = click.mouseButton.y;
-        auto position = _GetElementPosition({x, y});
-        bool result = false;
-		if (click.mouseButton.button == sf::Mouse::Left)
-		{
-            result = _HandleColorClick(position);
-		}
-        else if(click.mouseButton.button == sf::Mouse::Right){
-            result = _HandleBombClick(position);
-        }
+	if (!IsIdle()) return;
+	if (click.type != sf::Event::MouseButtonPressed) return;
 
-		if (result) {
-			_GenerateNewElements();
-		}
+	auto position = _GetElementPosition({ click.mouseButton.x, click.mouseButton.y });
+	if (position.x == -1 || position.y == -1) {
+		_ResetCoords();
+		return;
 	}
-}
 
-void Board::Autoplay()
-{
-	if (_autoplay == true && _animations->Empty()) {
-		if (_CheckBoard()) {
-			_GenerateNewElements();
-		}
-		else {
-			_autoplay = false;
-		}
-	}
-}
-
-auto Board::_HandleColorClick(sf::Vector2i position) -> bool
-{
-	if (position.x != -1 && position.y != -1) {
-		if (_IsElementBomb(position) || _IsElementEmpty(position))
-		{
+	// Right click - activate a booster.
+	if (click.mouseButton.button == sf::Mouse::Right) {
+		if (_IsElementBomb(position)) {
+			_score_controller->UpdateMovesCount();   // tap on a bomb counts as a move
+			_SpawnExplosion(position);
+			_BeginClear(_BombCells(position));        // -> Clearing
 			_ResetCoords();
-			return false;
 		}
+		return;
+	}
 
-		if (_position_c.x == -1 || (_position_c.x != -1 && _position_n.x != -1)) {
-			_position_c = position;
-			_position_n = { -1, -1 };
+	if (click.mouseButton.button != sf::Mouse::Left) return;
+
+	if (_IsElementEmpty(position)) {
+		_ResetCoords();
+		return;
+	}
+
+	// First selection.
+	if (_position_c.x == -1) {
+		_position_c = position;
+		_position_n = { -1, -1 };
+		return;
+	}
+
+	// Clicking the same cell deselects it.
+	if (position == _position_c) {
+		_ResetCoords();
+		return;
+	}
+
+	if (_AreNeighbours(_position_c, position)) {
+		_position_n = position;
+		// Two boosters swapped is never a successful match.
+		if (_IsElementBomb(_position_c) && _IsElementBomb(_position_n)) {
+			_ResetCoords();
+			return;
 		}
-		else if (_position_n.x == -1) {
-			_position_n = position;
-			if (_position_n == _position_c) {
-				_ResetCoords();
-			}
-		}
+		_AnimateSwap(_position_c, _position_n);
+		_state = State::Swapping;
 	}
 	else {
-		_ResetCoords();
-		return false;
+		// Not adjacent - treat as a fresh selection.
+		_position_c = position;
+		_position_n = { -1, -1 };
+	}
+}
+
+void Board::Update(float dt)
+{
+	_animations->Update(dt);
+
+	for (auto& effect : _effects) effect.Update(dt);
+	_effects.erase(std::remove_if(_effects.begin(), _effects.end(),
+		[](const ShockwaveEffect& e) { return !e.Alive(); }), _effects.end());
+
+	if (_animations->Empty()) {
+		_AdvanceState();
+	}
+}
+
+bool Board::IsIdle() const
+{
+	return _state == State::Idle && _animations->Empty();
+}
+
+auto Board::_AdvanceState() -> void
+{
+	switch (_state)
+	{
+	case State::Idle:
+		break;
+
+	case State::Swapping:
+	{
+		MatchResult mr = _FindMatches();
+		if (!mr.cells.empty()) {
+			_score_controller->UpdateMovesCount();   // successful swap = one move
+			_BeginClear(mr);                          // -> Clearing
+		}
+		else {
+			_AnimateSwap(_position_c, _position_n);    // no match - swap back
+			_state = State::SwapBack;
+		}
+		break;
 	}
 
-	if (_position_c.x != -1 && _position_c.y != -1 && _position_n.x != -1 && _position_n.y != -1) {
-		if (_CheckMoveCoords()) {
-			if (_IsElementBomb(_position_c) && _IsElementBomb(_position_n))
-			{
-				_ResetCoords();
-				return false;
-			}
+	case State::SwapBack:
+		_ResetCoords();
+		_state = State::Idle;
+		break;
 
-			_Move();
-			if (!_CheckBoard())
-			{
-				_Move();
-				_ResetCoords();
-			}
-			else {
-				_score_controller->UpdateMovesCount();
-				_ResetCoords();
-				return true;
-			}
+	case State::Clearing:
+		_ApplyClear();
+		_QueueGravity();
+		_state = State::Falling;
+		break;
+
+	case State::Falling:
+		_QueueRefill();
+		_state = State::Refilling;
+		break;
+
+	case State::Refilling:
+	{
+		MatchResult mr = _FindMatches();
+		if (!mr.cells.empty()) {
+			_BeginClear(mr);                          // cascade - no move consumed
 		}
 		else {
 			_ResetCoords();
+			_state = State::Idle;
 		}
+		break;
 	}
-
-	return false;
+	}
 }
 
-auto Board::_HandleBombClick(sf::Vector2i position) -> bool
+auto Board::_AnimateSwap(sf::Vector2i a, sf::Vector2i b) -> void
 {
-	if (position.x != -1 && position.y != -1) {
-		Element* element = _board[position.y][position.x];
-		auto type = element->GetType();
+	std::swap(_board[a.y][a.x], _board[b.y][b.x]);
 
-		bool do_move = false;
-
-		if (type == Element::TYPE::VBOMB) {
-			_RemoveColumn(position.x);
-			do_move = true;
-		}
-		else if (type == Element::TYPE::HBOMB) {
-			_RemoveRow(position.y);
-			do_move = true;
-		}
-		else if (type == Element::BOMB) {
-			_RemoveRect(position);
-			do_move = true;
-		}
-
-		//if (do_move) {
-		//	_score_controller->UpdateMovesCount();
-		//	_SortColumn();
-		//	//_CheckBoard();
-  //          //_GenerateNewElements();
-  //          _ResetCoords();
-		//}
-        
-        return do_move;
-	}
-
-	return false;
+	_animations->AddGroup();
+	auto ta = _GetPositionInTile(_board[a.y][a.x], _tiles[a.y][a.x]);
+	auto tb = _GetPositionInTile(_board[b.y][b.x], _tiles[b.y][b.x]);
+	_animations->AddCommand(ICommand(new MoveCommand(*_board[a.y][a.x], ta, SWAP_DUR)));
+	_animations->AddCommand(ICommand(new MoveCommand(*_board[b.y][b.x], tb, SWAP_DUR)));
+	_animations->CheckLastGroup();
 }
 
-auto Board::_SortColumn() -> void
+auto Board::_FindMatches() -> MatchResult
 {
-	const size_t rows = _config_dp->GetRow();
-	const size_t cols = _config_dp->GetColumn();
+	MatchResult result;
+	const auto& kernels = _kernels->Get();
+	const int rows = static_cast<int>(_config_dp->GetRow());
+	const int cols = static_cast<int>(_config_dp->GetColumn());
 
-	auto Task = [=](int begin_x, int end_x) 
+	for (auto current = kernels.rbegin(); current != kernels.rend(); ++current)
 	{
-		for (int xPos = begin_x; xPos < end_x; xPos++)
+		const Kernel& kernel = *current;
+		const int kr = static_cast<int>(kernel.GetRows());
+		const int kc = static_cast<int>(kernel.GetCols());
+
+		for (int y = 0; y < rows; ++y)
 		{
-			if (xPos < cols) {
-				for (int y = rows - 1; y >= 0; --y)
+			for (int x = 0; x < cols; ++x)
+			{
+				Element::TYPE type = _board[y][x]->GetType();
+				if (_IsElementBomb({ x, y })) continue;
+				if (type == Element::TYPE::EMPTY) continue;
+
+				if (y + kr - 1 < rows && x + kc - 1 < cols)
 				{
-					if (_board[y][xPos]->GetType() != Element::TYPE::EMPTY) {
-						int y_initial = y;
-						int x_initial = xPos;
+					std::set<Cell> same;
+					for (int ky = 0; ky < kr; ++ky)
+						for (int kx = 0; kx < kc; ++kx)
+							if (kernel.At(ky, kx) == 1 && _board[y + ky][x + kx]->GetType() == type)
+								same.insert({ y + ky, x + kx });
 
-						int y_step = y;
-						while (y_step + 1 < rows && _board[y_step + 1][xPos]->GetType() == Element::TYPE::EMPTY)
+					if (same.size() == kernel.GetRank())
+					{
+						if (kernel.GetRewardType() != Element::TYPE::EMPTY)
 						{
-							Element* tmp = _board[y_step][xPos];
-							_board[y_step][xPos] = _board[y_step + 1][xPos];
-							_board[y_step + 1][xPos] = tmp;
-							//_board[y_step + 1][xPos]->SetCenterOfRect(_tiles[y_step + 1][xPos]->GetRectPosition());
-							++y_step;
+							auto it = same.find({ _position_c.y, _position_c.x });
+							if (it == same.end()) it = same.find({ _position_n.y, _position_n.x });
+							if (it == same.end()) it = same.begin();
+							const Cell rc = *it;
+							bool exists = false;
+							for (const auto& r : result.rewards)
+								if (r.first == rc) { exists = true; break; }
+							if (!exists) result.rewards.push_back({ rc, kernel.GetRewardType() });
 						}
-
-						if (y_step > y_initial && y_step < rows) {
-							Tile* tile = _tiles[y_step][xPos];
-							Element* elem = _board[y_step][xPos];
-							auto new_pos = _GetPositionInTile(elem, tile);
-							_animations->AddCommand(ICommand(new ElementMoveCommand(*elem, new_pos, MOVE_FACTOR)));
-						}
+						for (const auto& c : same) result.cells.insert(c);
 					}
 				}
 			}
 		}
-	};
+	}
+
+	return result;
+}
+
+auto Board::_BeginClear(const MatchResult& mr) -> void
+{
+	_pending = mr;
 
 	_animations->AddGroup();
+	for (const auto& c : mr.cells)
+	{
+		bool is_reward = false;
+		for (const auto& r : mr.rewards)
+			if (r.first == c) { is_reward = true; break; }
+		if (is_reward) continue;   // reward cell morphs into a booster instead
 
-	Task(0, cols);
-
+		Element* elem = _board[c.first][c.second];
+		if (elem && elem->GetType() != Element::TYPE::EMPTY) {
+			_animations->AddCommand(ICommand(new ClearCommand(*elem, CLEAR_DUR)));
+		}
+	}
 	_animations->CheckLastGroup();
 
+	_state = State::Clearing;
 }
 
-auto Board::_GenerateNewElements() -> void
+auto Board::_ApplyClear() -> void
 {
+	for (const auto& c : _pending.cells)
+	{
+		const int y = c.first;
+		const int x = c.second;
+
+		Element::TYPE reward = Element::TYPE::EMPTY;
+		for (const auto& r : _pending.rewards)
+			if (r.first == c) { reward = r.second; break; }
+
+		if (_board[y][x])
+			_score_controller->UpdateScore(_board[y][x]->GetType(), 1);
+
+		delete _board[y][x];
+		_board[y][x] = _factory->CreateElement(reward);   // reward, or EMPTY
+		_board[y][x]->SetCenterOfRect(_tiles[y][x]->GetRectPosition());
+	}
+
+	_pending = MatchResult{};
+}
+
+auto Board::_QueueGravity() -> void
+{
+	const int rows = static_cast<int>(_config_dp->GetRow());
+	const int cols = static_cast<int>(_config_dp->GetColumn());
+
 	_animations->AddGroup();
-    const size_t rows = _config_dp->GetRow();
-    const size_t cols = _config_dp->GetColumn();
-    const size_t max = _config_dp->GetFigColorsCount();
+	for (int x = 0; x < cols; ++x)
+	{
+		for (int y = rows - 1; y >= 0; --y)
+		{
+			if (_board[y][x]->GetType() == Element::TYPE::EMPTY) continue;
 
-    for (int y = 0; y < rows; ++y) {
-        for (int x = 0; x < cols; ++x) {
-            if(_board[y][x] && _board[y][x]->GetType() == Element::TYPE::EMPTY){
-                delete _board[y][x];
-                _board[y][x] = nullptr;
-                _board[y][x] = _factory->CreateRandomElement(max - 1);;
-				_board[y][x]->SetCenterOfRect(_tiles[y][x]->GetRectPosition());
+			int yy = y;
+			while (yy + 1 < rows && _board[yy + 1][x]->GetType() == Element::TYPE::EMPTY)
+			{
+				std::swap(_board[yy][x], _board[yy + 1][x]);
+				++yy;
+			}
 
-				Element* elem = _board[y][x];
-				//Tile* tile = _tiles[y][x];
-
-				_animations->AddCommand(ICommand(new ShowElementCommand(*elem, MOVE_FACTOR)));
-				_autoplay = true;
-            }
-        }
-    }
+			if (yy != y)
+			{
+				auto target = _GetPositionInTile(_board[yy][x], _tiles[yy][x]);
+				float dist = target.y - _board[yy][x]->GetPosition().y;
+				if (dist < 0.f) dist = -dist;
+				float dur = MAX(MIN_FALL_DUR, dist / FALL_SPEED);
+				_animations->AddCommand(ICommand(new MoveCommand(*_board[yy][x], target, dur, EaseOutQuad)));
+			}
+		}
+	}
 	_animations->CheckLastGroup();
-    //_CheckBoard();
 }
 
-auto Board::_IsElementBomb(sf::Vector2i point) const -> bool
+auto Board::_QueueRefill() -> void
 {
-    return _board[point.y][point.x]->GetType() == Element::TYPE::BOMB ||
-    _board[point.y][point.x]->GetType() == Element::TYPE::VBOMB ||
-    _board[point.y][point.x]->GetType() == Element::TYPE::HBOMB;
+	const int rows = static_cast<int>(_config_dp->GetRow());
+	const int cols = static_cast<int>(_config_dp->GetColumn());
+	const size_t colors = _config_dp->GetFigColorsCount();
+
+	_animations->AddGroup();
+	for (int x = 0; x < cols; ++x)
+	{
+		int empties = 0;
+		for (int y = 0; y < rows; ++y)
+			if (_board[y][x]->GetType() == Element::TYPE::EMPTY) ++empties;
+
+		int placed = 0;
+		for (int y = 0; y < rows; ++y)
+		{
+			if (_board[y][x]->GetType() != Element::TYPE::EMPTY) continue;
+
+			delete _board[y][x];
+			_board[y][x] = _factory->CreateRandomElement(colors);
+			_board[y][x]->SetCenterOfRect(_tiles[y][x]->GetRectPosition());
+
+			auto target = _GetPositionInTile(_board[y][x], _tiles[y][x]);
+			sf::Vector2f start = target;
+			start.y = static_cast<float>(_board_rect.top) - TILE_SIZE * (empties - placed);
+			_board[y][x]->SetPosition(start);
+
+			float dist = target.y - start.y;
+			if (dist < 0.f) dist = -dist;
+			float dur = MAX(MIN_FALL_DUR, dist / FALL_SPEED);
+			_animations->AddCommand(ICommand(new MoveCommand(*_board[y][x], target, dur, EaseOutQuad)));
+			++placed;
+		}
+	}
+	_animations->CheckLastGroup();
 }
 
-auto Board::_IsElementEmpty(sf::Vector2i point) const -> bool
+auto Board::_BombCells(sf::Vector2i point) -> MatchResult
 {
-	return _board[point.y][point.x]->GetType() == Element::TYPE::EMPTY;
+	MatchResult mr;
+	const int rows = static_cast<int>(_config_dp->GetRow());
+	const int cols = static_cast<int>(_config_dp->GetColumn());
+	const auto type = _board[point.y][point.x]->GetType();
+
+	if (type == Element::TYPE::VBOMB) {
+		for (int y = 0; y < rows; ++y) mr.cells.insert({ y, point.x });
+	}
+	else if (type == Element::TYPE::HBOMB) {
+		for (int x = 0; x < cols; ++x) mr.cells.insert({ point.y, x });
+	}
+	else if (type == Element::TYPE::BOMB) {
+		const int bx = MAX(point.x - 1, 0);
+		const int by = MAX(point.y - 1, 0);
+		const int ex = MIN(point.x + 1, cols - 1);
+		const int ey = MIN(point.y + 1, rows - 1);
+		for (int y = by; y <= ey; ++y)
+			for (int x = bx; x <= ex; ++x)
+				mr.cells.insert({ y, x });
+	}
+
+	return mr;
+}
+
+auto Board::_SpawnExplosion(sf::Vector2i point) -> void
+{
+	auto rect = _tiles[point.y][point.x]->GetRectPosition();
+	sf::Vector2f center{ rect.left + rect.width / 2.f, rect.top + rect.height / 2.f };
+
+	const auto type = _board[point.y][point.x]->GetType();
+	float radius = TILE_SIZE * 1.6f;
+	if (type == Element::TYPE::VBOMB || type == Element::TYPE::HBOMB)
+		radius = TILE_SIZE * 2.4f;
+
+	_effects.emplace_back(center, radius);
 }
 
 void Board::Draw(sf::RenderWindow& window)
 {
-	auto size = window.getSize();
-
-	//int top_x = _board_rect.left;
-	//int top_y = _board_rect.top;
-
-	size_t rows = _config_dp->GetRow();
-	size_t cols = _config_dp->GetColumn();
+	const size_t rows = _config_dp->GetRow();
+	const size_t cols = _config_dp->GetColumn();
 
 	for (size_t y = 0; y < rows; y++)
 	{
 		for (size_t x = 0; x < cols; x++)
 		{
-            if(_position_c.x == x && _position_c.y == y){
-                _tiles[y][x]->SetTexture(_factory->GetTextureSelectedTile(_tiles[y][x]->GetType()));
-            }
+			if (_state == State::Idle &&
+				_position_c.x == static_cast<int>(x) && _position_c.y == static_cast<int>(y))
+				_tiles[y][x]->SetTexture(_factory->GetTextureSelectedTile(_tiles[y][x]->GetType()));
+			else
+				_tiles[y][x]->SetTexture(_factory->GetTextureTile(_tiles[y][x]->GetType()));
 
-            if(_position_c.x == -1 && _position_c.y == -1){
-                _tiles[y][x]->SetTexture(_factory->GetTextureTile(_tiles[y][x]->GetType()));
-            }
-            
-			//int xPos = top_x + x * TILE_SIZE;
-			//int yPos = top_y + y * TILE_SIZE;
-			//_tiles[y][x]->SetPosition(xPos, yPos);
 			window.draw(_tiles[y][x]->GetSprite());
 			if (_board[y][x]) {
-				//_board[y][x]->SetCenterOfRect(_tiles[y][x]->GetRectPosition());
 				window.draw(_board[y][x]->GetSprite());
 			}
 		}
 	}
 
-	_animations->Excecute();
-
+	for (const auto& effect : _effects) effect.Draw(window);
 }
-
-//void Board::_DrawClickInfo(sf::RenderWindow& window)
-//{
-//	sf::Font MyFont;
-//	std::string path = R_PATH;
-//	if (!MyFont.loadFromFile(path + "font.ttf"))
-//	{
-//		// Error...
-//	}
-//	sf::Text text;
-//	text.setFont(MyFont);
-//	text.setString(/*"x:" + std::to_string(_position.x) +
-//		", y:" + std::to_string(_position.y) +
-//		", Status:" + std::to_string(_position.x != -1) + */
-//		", x_c:" + std::to_string(_position_c.x) +
-//		", y_c:" + std::to_string(_position_c.y) + 
-//		", x_n:" + std::to_string(_position_n.x) + 
-//		", y_n:" + std::to_string(_position_n.y));
-//
-//	text.setCharacterSize(24);
-//	text.setFillColor(sf::Color::Black);
-//	text.setStyle(sf::Text::Bold);
-//	text.setPosition({ 50,100 });
-//	window.draw(text);
-//}
 
 auto Board::_GetElementPosition(sf::Vector2i coord) -> sf::Vector2i
 {
-	sf::Vector2i ret{-1, -1};
+	sf::Vector2i ret{ -1, -1 };
 	if (_board_rect.contains(coord)) {
 		ret.x = (coord.x - _board_rect.left) / TILE_SIZE;
 		ret.y = (coord.y - _board_rect.top) / TILE_SIZE;
@@ -366,181 +481,49 @@ auto Board::_GetElementPosition(sf::Vector2i coord) -> sf::Vector2i
 
 auto Board::_ResetCoords() -> void
 {
-	_position_c = { -1 , -1};
-	_position_n = { -1 , -1};
+	_position_c = { -1 , -1 };
+	_position_n = { -1 , -1 };
 }
 
-auto Board::_CheckMoveCoords() -> bool
+auto Board::_AreNeighbours(sf::Vector2i a, sf::Vector2i b) const -> bool
 {
-    return ((_position_c.x == _position_n.x) && ((_position_c.y == _position_n.y - 1) || (_position_c.y == _position_n.y + 1))) ||
-    ((_position_c.y == _position_n.y) && ((_position_c.x == _position_n.x - 1) || (_position_c.x == _position_n.x + 1)));
+	const int dx = a.x - b.x;
+	const int dy = a.y - b.y;
+	return (dx == 0 && (dy == 1 || dy == -1)) || (dy == 0 && (dx == 1 || dx == -1));
 }
 
-auto Board::_Move() -> void
+auto Board::_IsElementBomb(sf::Vector2i point) const -> bool
 {
-	auto* tmp = _board[_position_c.y][_position_c.x];
-	_board[_position_c.y][_position_c.x] = _board[_position_n.y][_position_n.x];
-	_board[_position_n.y][_position_n.x] = tmp;
-
-	//auto pos_n = _GetPositionInTile(_board[_position_n.y][_position_n.x], _tiles[_position_n.y][_position_n.x]);
-	//auto pos_c = _GetPositionInTile(_board[_position_c.y][_position_c.x], _tiles[_position_c.y][_position_c.x]);
-
-	_board[_position_c.y][_position_c.x]->SetCenterOfRect(_tiles[_position_c.y][_position_c.x]->GetRectPosition());
-	_board[_position_n.y][_position_n.x]->SetCenterOfRect(_tiles[_position_n.y][_position_n.x]->GetRectPosition());
+	const auto type = _board[point.y][point.x]->GetType();
+	return type == Element::TYPE::BOMB ||
+		type == Element::TYPE::VBOMB ||
+		type == Element::TYPE::HBOMB;
 }
 
-auto Board::_RemoveRow(size_t y) -> void
+auto Board::_IsElementEmpty(sf::Vector2i point) const -> bool
 {
-	size_t rows = _config_dp->GetRow();
-	if (y < rows) {
-		for (int x = 0; x < _config_dp->GetColumn(); x++)
-		{
-            auto type = _board[y][x]->GetType();
-            _score_controller->UpdateScore(type, 1);
-            
-			delete _board[y][x];
-			_board[y][x] = _factory->CreateElement(Element::TYPE::EMPTY);
-		}
-	}
-
-	_score_controller->UpdateMovesCount();
-	_SortColumn();
-	_ResetCoords();
-}
-
-auto Board::_RemoveColumn(size_t x) -> void
-{
-	int cols = _config_dp->GetColumn();
-	if (x < cols) {
-		for (int y = 0; y < _config_dp->GetRow(); y++)
-		{
-            auto type = _board[y][x]->GetType();
-			_score_controller->UpdateScore(type, 1);
-            
-			delete _board[y][x];
-            _board[y][x] = _factory->CreateElement(Element::TYPE::EMPTY);
-		}
-	}
-
-	_score_controller->UpdateMovesCount();
-	_SortColumn();
-	_ResetCoords();
-}
-
-auto Board::_RemoveRect(sf::Vector2i center) -> void
-{
-    if(center.x != -1 && center.y != -1) {
-        int begin_x = MAX(center.x - 1, 0);
-        int begin_y = MAX(center.y - 1, 0);
-        int end_x = MIN(center.x + 1, _config_dp->GetColumn() - 1);
-        int end_y = MIN(center.y + 1, _config_dp->GetRow() - 1);
-        for (int y = begin_y; y <= end_y; y++) {
-            for (int x = begin_x; x <= end_x; x++) {
-                auto type = _board[y][x]->GetType();
-				_score_controller->UpdateScore(type, 1);
-                
-                delete _board[y][x];
-                _board[y][x] = _factory->CreateElement(Element::TYPE::EMPTY);
-            }
-        }
-    }
-
-	_score_controller->UpdateMovesCount();
-	_SortColumn();
-	_ResetCoords();
-}
-
-auto Board::_CheckBoard() -> bool
-{   
-	const auto& kernels = _kernels->Get();
-    bool move_status = false;
-    size_t rows = _config_dp->GetRow();
-    size_t cols = _config_dp->GetColumn();
-    
-	auto current = kernels.rbegin();
-    while (current != kernels.rend()) {
-        const Kernel& kernel = *current;
-    
-        size_t kernel_row = kernel.GetRows();
-        size_t kernel_cols = kernel.GetCols();
-        
-        for (int y = 0; y < rows; ++y) {
-            for (int x = 0; x < cols; ++x) {
-                Element::TYPE type = _board[y][x]->GetType();
-                
-                if(_IsElementBomb({x, y})) continue;
-                
-                if(type == Element::TYPE::EMPTY) continue;
-                
-                std::set<std::pair<int, int>> same{};
-                bool result = false;
-                
-                if(y + kernel_row - 1 < rows && x + kernel_cols - 1 < cols){
-                    for (int ky = 0; ky < kernel_row; ++ky) {
-                        for (int kx = 0; kx < kernel_cols; ++kx) {
-                            if(kernel.At(ky, kx) == 1 && _board[y + ky][x + kx]->GetType() == type){
-                                same.insert({y + ky, x + kx});
-                            }
-                        }
-                    }
-                    result = same.size() == kernel.GetRank();
-                }
-                
-                if(result){
-                    move_status = true;
-					_score_controller->UpdateScore(type, kernel.GetRank());
-					auto iter = same.find({ _position_c.y, _position_c.x });
-					iter = iter == end(same) ? same.find({ _position_n.y, _position_n.x }) : iter;
-					iter = iter == end(same) ? iter = begin(same) : iter;
-
-					auto c = begin(same);
-					while (c != end(same))
-					{
-						delete _board[c->first][c->second];
-						Element::TYPE res_type = Element::TYPE::EMPTY;
-						if(kernel.GetRewardType() != Element::TYPE::EMPTY && c == iter){
-							res_type = kernel.GetRewardType();
-						}
-						_board[c->first][c->second] = _factory->CreateElement(res_type);
-						_board[c->first][c->second]->SetCenterOfRect(_tiles[c->first][c->second]->GetRectPosition());
-						++c;
-					}
-                }
-                
-            }
-        }
-        
-        ++current;
-    }
-    
-    if(move_status)
-    {
-		_SortColumn();
-		//_CheckBoard();
-        //_GenerateNewElements();
-    }
-    
-    return move_status;
+	return _board[point.y][point.x]->GetType() == Element::TYPE::EMPTY;
 }
 
 auto Board::_Split(std::string str, const std::string& token) -> std::vector<std::string>
 {
-    using namespace std;
-    vector<string>result;
-    while(str.size()){
-        int index = str.find(token);
-        if(index!=string::npos){
-            result.push_back(str.substr(0,index));
-            str = str.substr(index+token.size());
-            if(str.size()==0)result.push_back(str);
-        }else{
-            result.push_back(str);
-            str = "";
-        }
-    }
-    return result;
+	using namespace std;
+	vector<string> result;
+	while (str.size()) {
+		size_t index = str.find(token);
+		if (index != string::npos) {
+			result.push_back(str.substr(0, index));
+			str = str.substr(index + token.size());
+			if (str.size() == 0) result.push_back(str);
+		}
+		else {
+			result.push_back(str);
+			str = "";
+		}
+	}
+	return result;
 }
-    
+
 void Board::_Dealloc()
 {
 	for (size_t i = 0; i < _board.size(); i++)
@@ -549,15 +532,16 @@ void Board::_Dealloc()
 		{
 			delete _board[i][j];
 			delete _tiles[i][j];
-            _board[i][j] = nullptr;
-            _tiles[i][j] = nullptr;
+			_board[i][j] = nullptr;
+			_tiles[i][j] = nullptr;
 		}
 	}
 	_board.clear();
 	_tiles.clear();
+	_effects.clear();
 }
 
-auto Board::_GetPositionInTile(const Element* elem, const Tile* tile)->sf::Vector2f
+auto Board::_GetPositionInTile(const Element* elem, const Tile* tile) const -> sf::Vector2f
 {
 	sf::Vector2f res;
 	if (elem == nullptr || tile == nullptr) return res;
@@ -576,9 +560,4 @@ auto Board::_GetPositionInTile(const Element* elem, const Tile* tile)->sf::Vecto
 	}
 
 	return res;
-}
-
-Board::~Board()
-{
-	_Dealloc();
 }

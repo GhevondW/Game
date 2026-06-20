@@ -4,24 +4,28 @@
 #include "DataProviders/ConfigDataProvider.h"
 #include "Models/Element.h"
 #include <vector>
+#include <set>
+#include <utility>
 #include <SFML/Graphics.hpp>
 #include "Models/Kernel.h"
 #include "ScoreManager.h"
 #include "IDrawable.h"
 #include "AnimationController.h"
+#include "Effects.h"
 
 namespace game
 {
 
-    struct IBoard : public IDrawable
-    {
-        IBoard() = default;
-        virtual ~IBoard() = default;
-        
-        virtual bool Init() = 0;
-        virtual void HandleClick(sf::Event click) = 0;
-		virtual void Autoplay() = 0;
-    };
+	struct IBoard : public IDrawable
+	{
+		IBoard() = default;
+		virtual ~IBoard() = default;
+
+		virtual bool Init() = 0;
+		virtual void HandleClick(sf::Event click) = 0;
+		virtual void Update(float dt) = 0;
+		virtual bool IsIdle() const = 0;
+	};
 
 	class Board : public IBoard
 	{
@@ -37,27 +41,41 @@ namespace game
 		bool Init() override;
 		void Draw(sf::RenderWindow& window) override;
 		void HandleClick(sf::Event click) override;
-		void Autoplay() override;
+		void Update(float dt) override;
+		bool IsIdle() const override;
 
 	private:
 
+		// Phases of the resolve pipeline. Each phase queues an animation group;
+		// the next phase runs once the controller is empty again.
+		enum class State { Idle, Swapping, SwapBack, Clearing, Falling, Refilling };
+
+		using Cell = std::pair<int, int>;   // (row, column)
+
+		struct MatchResult
+		{
+			std::set<Cell>							cells{};      // cells to clear
+			std::vector<std::pair<Cell, Element::TYPE>>	rewards{};	// cell -> booster type
+		};
+
 		auto _Dealloc() -> void;
+		auto _Split(std::string str, const std::string& token) -> std::vector<std::string>;
 		auto _GetElementPosition(sf::Vector2i coord) -> sf::Vector2i;
+		auto _GetPositionInTile(const Element* elem, const Tile* tile) const -> sf::Vector2f;
 		auto _ResetCoords() -> void;
-		auto _CheckMoveCoords() -> bool;
-		auto _Move() -> void;
-		auto _RemoveRow(size_t y) -> void;
-		auto _RemoveColumn(size_t x) -> void;
-        auto _RemoveRect(sf::Vector2i center) -> void;
-        auto _CheckBoard() -> bool;
-        auto _Split(std::string str, const std::string& token) -> std::vector<std::string>;
-		auto _HandleBombClick(sf::Vector2i position) -> bool;
-		auto _HandleColorClick(sf::Vector2i position) -> bool;
-		auto _SortColumn() -> void;
-        auto _GenerateNewElements() -> void;
-        auto _IsElementBomb(sf::Vector2i point) const -> bool;
+		auto _AreNeighbours(sf::Vector2i a, sf::Vector2i b) const -> bool;
+		auto _IsElementBomb(sf::Vector2i point) const -> bool;
 		auto _IsElementEmpty(sf::Vector2i point) const -> bool;
-		auto _GetPositionInTile(const Element* elem, const Tile* tile) -> sf::Vector2f;
+
+		auto _AdvanceState() -> void;
+		auto _AnimateSwap(sf::Vector2i a, sf::Vector2i b) -> void;
+		auto _FindMatches() -> MatchResult;
+		auto _BeginClear(const MatchResult& mr) -> void;
+		auto _ApplyClear() -> void;
+		auto _QueueGravity() -> void;
+		auto _QueueRefill() -> void;
+		auto _BombCells(sf::Vector2i point) -> MatchResult;
+		auto _SpawnExplosion(sf::Vector2i point) -> void;
 
 	private:
 		std::shared_ptr<IConfigDataProvider>	_config_dp{nullptr};
@@ -67,16 +85,18 @@ namespace game
 		std::shared_ptr<AnimationController>	_animations{nullptr};
 
 		Matrix<Tile*>			                _tiles{};
-        Matrix<Element*>		                _board{};
+		Matrix<Element*>		                _board{};
+		std::vector<ShockwaveEffect>            _effects{};
 
 		const int								_window_width;
 		const int								_window_height;
 		sf::IntRect								_board_rect{};
-		
+
 		sf::Vector2i							_position_c{ -1, -1 };
 		sf::Vector2i							_position_n{ -1, -1 };
 
-		bool									_autoplay{false};
+		State									_state{ State::Idle };
+		MatchResult								_pending{};
 	};
 }
 

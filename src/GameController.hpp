@@ -7,6 +7,8 @@
 #include "Models/Element.h"
 #include "DataProviders/ConfigDataProvider.h"
 #include "Board.h"
+#include "UI/Menu.h"
+#include "UI/GameOverScreen.h"
 
 enum GameStatus {
     Failed,
@@ -23,13 +25,18 @@ public :
 
 private:
 
+    enum class AppState { MainMenu, Playing, GameOver };
+
     bool _LoadInitialData();
+    void _StartNewGame();
     void _Run();
+    void _HandleEvent(const sf::Event& event);
+    void _Update(float dt);
     void _Draw();
 
 private:
     GameStatus                                      _gameStatus = Ok;
-    game::IScoreController::STATUS                  _status = game::IScoreController::STATUS::Game;
+    AppState                                        _appState = AppState::MainMenu;
     std::unique_ptr<sf::RenderWindow>               _app{nullptr};
 
     std::shared_ptr<game::IConfigDataProvider>      _config_dp{ nullptr };
@@ -38,6 +45,9 @@ private:
     std::shared_ptr<game::IScoreManager>            _score_manager{ nullptr };
     std::unique_ptr<game::IBoard>                   _board{ nullptr };
     std::shared_ptr<game::KernelProvider>           _kernels{ nullptr };
+
+    std::unique_ptr<game::ui::Menu>                 _menu{ nullptr };
+    std::unique_ptr<game::ui::GameOverScreen>       _game_over{ nullptr };
 };
 
 #endif /* GameController_hpp */

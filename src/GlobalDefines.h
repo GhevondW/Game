@@ -19,7 +19,4 @@ using IntMatrix = Matrix<int>;
 #define MAX(a, b) (((a)>(b))?(a):(b))
 #endif  /* MAX */
 
-#define MOVE_FACTOR 25
-#define DELAY_TIME 12
-
 #endif // !_GLOBAL_DEFINES_H_
