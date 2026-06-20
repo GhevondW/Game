@@ -157,11 +157,14 @@ namespace game
 			return new Element(type, GetTextureElement(type));
 		}
         
-        Element* CreateRandomElement(size_t max_degree)
+        Element* CreateRandomElement(size_t color_count)
         {
-            if (_resource_dp == nullptr || max_degree > 4) return nullptr;
-            size_t rand = std::rand() % max_degree;
-            Element::TYPE type = (Element::TYPE)rand;
+            if (_resource_dp == nullptr || color_count == 0) return nullptr;
+            // Only the colored figures (RED..ORANGE) are spawned randomly; cap
+            // the range to the number of available colors so it never returns a
+            // bomb/empty type and never exceeds the colour enum.
+            color_count = MIN(color_count, static_cast<size_t>(Element::TYPE::BOMB));
+            Element::TYPE type = static_cast<Element::TYPE>(std::rand() % color_count);
             return new Element(type, GetTextureElement(type));
         }
 
@@ -187,38 +190,34 @@ namespace game
         
         const sf::Texture& GetTextureElement(Element::TYPE type)
         {
-            if (_elem_texture_cache.count(type) == 0) {
-                _elem_texture_cache.insert({ type, sf::Texture{} });
+            auto it = _elem_texture_cache.find(type);
+            if (it == _elem_texture_cache.end()) {
+                it = _elem_texture_cache.emplace(type, sf::Texture{}).first;
+                if (type != Element::TYPE::EMPTY) {
+                    const auto& ref = _resource_dp->GetElements();
+                    const ElementInfo& info = ref[(int)type];
+                    std::string path = R_PATH;
+                    path += info.image_path;
+                    it->second.loadFromFile(path);
+                }
             }
-
-            if (type != Element::TYPE::EMPTY) {
-                const auto& ref = _resource_dp->GetElements();
-                const ElementInfo& info = ref[(int)type];
-                std::string path = R_PATH;
-                path += info.image_path;
-
-                _elem_texture_cache[type].loadFromFile(path);
-            }
-            
-            return _elem_texture_cache[type];
+            return it->second;
         }
-        
+
         const sf::Texture& GetTextureTile(Tile::TYPE type)
         {
-            if (_tile_texture_cache.count(type) == 0) {
-                _tile_texture_cache.insert({ type, sf::Texture{} });
+            auto it = _tile_texture_cache.find(type);
+            if (it == _tile_texture_cache.end()) {
+                it = _tile_texture_cache.emplace(type, sf::Texture{}).first;
+                if (type != Tile::TYPE::EMPTY) {
+                    const auto& ref = _resource_dp->GetTiles();
+                    const TileInfo& info = ref[(int)type];
+                    std::string path = R_PATH;
+                    path += info.image_path;
+                    it->second.loadFromFile(path);
+                }
             }
-
-            if (type != Tile::TYPE::EMPTY) {
-                const auto& ref = _resource_dp->GetTiles();
-                const TileInfo& info = ref[(int)type];
-                std::string path = R_PATH;
-                path += info.image_path;
-
-                _tile_texture_cache[type].loadFromFile(path);
-            }
-            
-            return _tile_texture_cache[type];
+            return it->second;
         }
         
         const sf::Texture& GetTextureSelectedTile(Tile::TYPE type)

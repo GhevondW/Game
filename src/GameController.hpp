@@ -3,14 +3,10 @@
 #define GameController_hpp
 
 #include <SFML/Graphics.hpp>
-#include <stdio.h>
+#include <memory>
 #include "Models/Element.h"
 #include "DataProviders/ConfigDataProvider.h"
 #include "Board.h"
-
-#endif /* GameController_hpp */
-
-using namespace sf;
 
 enum GameStatus {
     Failed,
@@ -34,8 +30,8 @@ private:
 private:
     GameStatus                                      _gameStatus = Ok;
     game::IScoreController::STATUS                  _status = game::IScoreController::STATUS::Game;
-    RenderWindow*                                   _app{nullptr};
-        
+    std::unique_ptr<sf::RenderWindow>               _app{nullptr};
+
     std::shared_ptr<game::IConfigDataProvider>      _config_dp{ nullptr };
     std::shared_ptr<game::IResourceDataProvider>    _resource_dp{ nullptr };
     std::shared_ptr<game::IElementFactory>		    _factory{ nullptr };
@@ -43,3 +39,5 @@ private:
     std::unique_ptr<game::IBoard>                   _board{ nullptr };
     std::shared_ptr<game::KernelProvider>           _kernels{ nullptr };
 };
+
+#endif /* GameController_hpp */

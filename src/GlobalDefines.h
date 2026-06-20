@@ -3,11 +3,7 @@
 
 #include <vector>
 
-#ifdef __APPLE__
-    #define R_PATH "../resources/"
-#else
-    #define R_PATH "resources/"
-#endif
+#define R_PATH "resources/"
 
 #define TILE_SIZE 87
 
@@ -22,10 +18,6 @@ using IntMatrix = Matrix<int>;
 #ifndef MAX
 #define MAX(a, b) (((a)>(b))?(a):(b))
 #endif  /* MAX */
-
-#ifndef ABS
-#define ABS(N) ((N<0)?(-N):(N))
-#endif // !ABS
 
 #define MOVE_FACTOR 25
 #define DELAY_TIME 12
