@@ -84,7 +84,7 @@ ShowElementCommand::ShowElementCommand(game::Element& ref, size_t mf)
 	sf::IntRect copy = _position;
 
 	_height_step = MAX(1, copy.height / _move_factor);
-	_width_step = MAX(1, copy.height / _move_factor);
+	_width_step = MAX(1, copy.width / _move_factor);
 
 	copy.width = 0;
 	copy.height = 0;

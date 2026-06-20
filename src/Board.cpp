@@ -1,8 +1,6 @@
 #include "Board.h"
 #include "Models/Kernel.h"
 #include <set>
-#include <thread>
-#include <iostream>
 
 using namespace game;
 
@@ -205,6 +203,8 @@ auto Board::_HandleBombClick(sf::Vector2i position) -> bool
         
         return do_move;
 	}
+
+	return false;
 }
 
 auto Board::_SortColumn() -> void
@@ -247,15 +247,7 @@ auto Board::_SortColumn() -> void
 
 	_animations->AddGroup();
 
-	if (/*cols < 4*/ true) {
-		Task(0, cols);
-	}
-	else {
-		std::thread t1{Task, 0, cols / 2 };
-		std::thread t2{ Task, cols / 2, cols };
-		t1.join();
-		t2.join();
-	}
+	Task(0, cols);
 
 	_animations->CheckLastGroup();
 

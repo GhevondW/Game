@@ -85,6 +85,28 @@ Project can be built using Cmake tool.  <br/>
 
 All required graphics are provided in repository. <br/>
 
+#### Building and running
+
+The project uses [CMake](https://cmake.org/) (>= 3.16) and SFML 2.x.
+If SFML is not already installed, CMake automatically downloads and builds
+SFML 2.6.1 on first configure (this requires a network connection).
+
+```sh
+cmake -S . -B build
+cmake --build build -j
+```
+
+Run the executable from the directory that contains it — resources are copied
+next to the binary on every build:
+
+```sh
+cd build && ./Match3Game           # single-config (Make/Ninja)
+# multi-config (Xcode/Visual Studio): build/Debug/Match3Game, build/Release/Match3Game, ...
+```
+
+Controls: **left click** selects and swaps neighbouring figures, **right click**
+activates a booster.
+
 #### Match.
 
 Simple match <br/>

@@ -34,9 +34,9 @@ namespace game
 			int window_height = 0);
 		~Board();
 
-		bool Init();
-		void Draw(sf::RenderWindow& window);
-		void HandleClick(sf::Event click);
+		bool Init() override;
+		void Draw(sf::RenderWindow& window) override;
+		void HandleClick(sf::Event click) override;
 		void Autoplay() override;
 
 	private:

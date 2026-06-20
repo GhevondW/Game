@@ -27,7 +27,7 @@ void GameController::UpdateGameStatus(GameStatus status) {
 void GameController::StartGame() {
     UpdateGameStatus(GameStatus::Ok);
 
-    _app = new RenderWindow(VideoMode(750, 950), "Game", Style::Close);
+    _app = std::make_unique<RenderWindow>(VideoMode(750, 950), "Game", Style::Close);
     _app->setFramerateLimit(60);
 
     if (_config_dp && _resource_dp && _kernels && _factory && _score_manager) 

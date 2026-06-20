@@ -9,6 +9,7 @@
 #define _KERNEL_H_
 
 #include "../GlobalDefines.h"
+#include "Element.h"
 #include <set>
 
 namespace game {
@@ -19,7 +20,7 @@ namespace game {
     
         struct Comparator
         {
-            bool operator()(const Kernel& k1, const Kernel& k2)
+            bool operator()(const Kernel& k1, const Kernel& k2) const
             {
                 return k1.GetRank() < k2.GetRank();
             }

@@ -1,11 +1,12 @@
-#include <iostream>
+#include <cstdlib>
+#include <ctime>
 #include "GameController.hpp"
-#include "DataProviders/ConfigDataProvider.h"
-#include "DataProviders/ResourceDataProvider.h"
-#include "Models/Element.h"
 
 int main() {
-    GameController* gc = new GameController();
-    gc->StartGame();
+    // Seed the RNG once so refilled figures are not identical every run.
+    std::srand(static_cast<unsigned>(std::time(nullptr)));
+
+    GameController gc;
+    gc.StartGame();
     return 0;
 }
