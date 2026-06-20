@@ -3,6 +3,7 @@
 
 #include <SFML/Graphics.hpp>
 #include "Models/Element.h"
+#include "Easing.h"
 #include "GlobalDefines.h"
 
 namespace game
@@ -20,54 +21,57 @@ namespace game
 		IAnimationCommand() = default;
 		virtual ~IAnimationCommand() = default;
 
-		virtual auto Excecute() ->ExecutionPhase = 0;
+		// Advance the animation by dt seconds. Returns End when finished.
+		virtual auto Update(float dt) -> ExecutionPhase = 0;
 	};
 
-	struct ElementFallCommand : public IAnimationCommand
+	// Slides an element from its current position to a target (top-left) position
+	// over a fixed duration, using the given easing function.
+	struct MoveCommand : public IAnimationCommand
 	{
-		ElementFallCommand(game::Element& ref, float y_stet, size_t mf);
-		auto Excecute()->ExecutionPhase override;
+		MoveCommand(Element& ref, sf::Vector2f target, float duration,
+		            EasingFn ease = EaseOutCubic);
+		auto Update(float dt) -> ExecutionPhase override;
 
 	private:
 		Element&		_element_ref;
-		float			_y_move{};
-		size_t			_move_factor{};
-		ExecutionPhase	_status{ ExecutionPhase::Begin };
-
 		sf::Vector2f	_begin{};
-		sf::Vector2f	_end{};
-		float			_move_step_y{};
+		sf::Vector2f	_target{};
+		float			_duration{};
+		float			_elapsed{};
+		EasingFn		_ease{};
+		bool			_started{false};
 	};
 
-	struct ElementMoveCommand : public IAnimationCommand
+	// Scales an element in from zero to full size about its centre with a small
+	// overshoot ("pop in").
+	struct SpawnCommand : public IAnimationCommand
 	{
-		ElementMoveCommand(game::Element& ref, sf::Vector2f end, size_t mf);
-		auto Excecute()->ExecutionPhase override;
+		SpawnCommand(Element& ref, float duration);
+		auto Update(float dt) -> ExecutionPhase override;
 
 	private:
 		Element&		_element_ref;
-		size_t			_move_factor{};
-		ExecutionPhase	_status{ ExecutionPhase::Begin };
-
-		sf::Vector2f	_begin{};
-		sf::Vector2f	_end{};
-		float			_move_step_y{};
-		float			_move_step_x{};
+		sf::Vector2f	_center{};
+		float			_half_w{};
+		float			_half_h{};
+		float			_duration{};
+		float			_elapsed{};
 	};
 
-	struct ShowElementCommand : public IAnimationCommand
+	// Pops an element up briefly then shrinks and fades it out ("clear").
+	struct ClearCommand : public IAnimationCommand
 	{
-		ShowElementCommand(game::Element& ref, size_t mf);
-		auto Excecute()->ExecutionPhase override;
+		ClearCommand(Element& ref, float duration);
+		auto Update(float dt) -> ExecutionPhase override;
 
 	private:
 		Element&		_element_ref;
-		size_t			_move_factor{};
-
-		sf::IntRect		_position{};
-		sf::IntRect		_begin{};
-		short			_width_step{};
-		short			_height_step{};
+		sf::Vector2f	_center{};
+		float			_half_w{};
+		float			_half_h{};
+		float			_duration{};
+		float			_elapsed{};
 	};
 
 }

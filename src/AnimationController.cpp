@@ -1,14 +1,7 @@
 #include "AnimationController.h"
-#include <thread>
 
 using namespace game;
 using namespace std;
-
-AnimationController::AnimationController(size_t dt)
-	:_delay_milliseconds(dt)
-{
-
-}
 
 auto AnimationController::AddGroup() -> void
 {
@@ -18,12 +11,12 @@ auto AnimationController::AddGroup() -> void
 
 auto AnimationController::CheckLastGroup() -> void
 {
-    if (Empty()) return;
-    auto end = std::end(_commands);
-    --end;
-    if (end->second.empty()) {
-        _commands.erase(end);
-    }
+	if (Empty()) return;
+	auto end = std::end(_commands);
+	--end;
+	if (end->second.empty()) {
+		_commands.erase(end);
+	}
 }
 
 auto AnimationController::AddCommand(ICommand command) -> void
@@ -36,20 +29,10 @@ auto AnimationController::AddCommand(ICommand command) -> void
 	}
 }
 
-auto AnimationController::EraseFirsGroup() -> void
+auto AnimationController::EraseFirstGroup() -> void
 {
 	if (!_commands.empty()) {
 		_commands.erase(_commands.begin());
-	}
-	if (Empty()) _groups = 0;
-}
-
-auto AnimationController::EraseLastGroup() -> void
-{
-	if (!_commands.empty()) {
-		auto last = _commands.end();
-		--last;
-		_commands.erase(last);
 	}
 	if (Empty()) _groups = 0;
 }
@@ -61,28 +44,25 @@ auto AnimationController::GetFirstGroup() const -> const std::deque<ICommand>&
 	return begin->second;
 }
 
-auto AnimationController::Excecute() -> void
+auto AnimationController::Update(float dt) -> void
 {
-	if (!Empty()) {
-		const auto& group = GetFirstGroup();
-		ExecutionPhase phase = ExecutionPhase::End;
-		for (const auto& iter : group)
-		{
-			auto res = iter->Excecute();
-			if (res == ExecutionPhase::Begin || res == ExecutionPhase::Progress) {
-				phase = res;
-			}
-		}
+	if (Empty()) return;
 
-		std::this_thread::sleep_for(std::chrono::milliseconds(GetDelay()));
-
-		if (phase == ExecutionPhase::End) {
-			EraseFirsGroup();
+	const auto& group = GetFirstGroup();
+	bool all_done = true;
+	for (const auto& command : group)
+	{
+		if (command->Update(dt) != ExecutionPhase::End) {
+			all_done = false;
 		}
+	}
+
+	if (all_done) {
+		EraseFirstGroup();
 	}
 }
 
-auto AnimationController::Empty() -> bool
+auto AnimationController::Empty() const -> bool
 {
 	return _commands.empty();
 }

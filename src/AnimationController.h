@@ -5,36 +5,31 @@
 #include <map>
 #include <deque>
 #include <memory>
-#include <mutex>
 
 namespace game
 {
 
 	using ICommand = std::unique_ptr<IAnimationCommand>;
 
+	// Plays animation commands grouped into sequential phases: the first group
+	// runs to completion (all commands reach End) before the next group starts.
 	class AnimationController
 	{
 	public:
-		AnimationController(size_t dt = 0);
+		AnimationController() = default;
 		~AnimationController() = default;
 
-		auto GetDelay() const -> size_t { return _delay_milliseconds; }
-		auto SetDelay(size_t val) -> void { _delay_milliseconds = val; }
-
-		auto Empty() -> bool;
+		auto Empty() const -> bool;
 		auto AddGroup() -> void;
 		auto CheckLastGroup() -> void;
 		auto AddCommand(ICommand command) -> void;
-		auto EraseFirsGroup() -> void;
-		auto EraseLastGroup() -> void;
+		auto EraseFirstGroup() -> void;
 		auto GetFirstGroup() const -> const std::deque<ICommand>&;
-		auto Excecute() -> void;
+		auto Update(float dt) -> void;
 
 	private:
-		size_t								_delay_milliseconds{0};
 		size_t								_groups{0};
 		std::map<int, std::deque<ICommand>>	_commands{};
-		//mutable std::mutex					_mtx{};
 	};
 
 }
